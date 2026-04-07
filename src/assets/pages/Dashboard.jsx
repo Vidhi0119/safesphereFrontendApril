@@ -6,6 +6,9 @@ import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, Responsive
 import { getCurrentLocation } from '../../utils/geolocation';
 import { getSafetyPrediction, checkApiHealth, submitSafetyFeedback } from '../../services/safetyService';
 import { getSafetyColor, getSafetyBgColor, getSafetyTextColor } from '../../utils/colorUtils';
+import { getToken } from '../../utils/auth';
+
+const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000';
 
 const Dashboard = () => {
   const [status, setStatus] = useState("Loading...");
@@ -15,6 +18,7 @@ const Dashboard = () => {
   const [currentLocation, setCurrentLocation] = useState(null);
   const [feedbackStatus, setFeedbackStatus] = useState(null);
   const [isSendingFeedback, setIsSendingFeedback] = useState(false);
+  const [recentReports, setRecentReports] = useState([]);
 
   useEffect(() => {
     // Check API health
@@ -29,7 +33,25 @@ const Dashboard = () => {
 
     // Get current location and fetch safety data
     fetchSafetyData();
+    fetchRecentReports();
   }, []);
+
+  const fetchRecentReports = async () => {
+    try {
+      const token = getToken();
+      const res = await fetch(`${API_BASE}/api/reports/recent?limit=3`, {
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        }
+      });
+      const data = await res.json();
+      if (data.status === 'success') {
+        setRecentReports(data.data.reports || []);
+      }
+    } catch (e) {
+      console.error("Failed to fetch recent reports", e);
+    }
+  };
 
   const fetchSafetyData = async () => {
     try {
@@ -405,24 +427,28 @@ const Dashboard = () => {
             <div className="bg-white rounded-xl shadow p-4">
               <h3 className="text-lg font-semibold text-gray-900 mb-4">Recent Alerts</h3>
               <div className="space-y-3">
-                {recentAlerts.map((alert, index) => (
-                  <div key={index} className="flex items-start space-x-3 p-3 rounded-lg bg-gray-50">
+                {recentReports.length > 0 ? recentReports.map((report, index) => (
+                  <div key={report._id || index} className="flex items-start space-x-3 p-3 rounded-lg bg-gray-50">
                     <div className={`w-2 h-2 rounded-full mt-2 ${
-                      alert.type === 'warning' ? 'bg-yellow-500' :
-                      alert.type === 'info' ? 'bg-blue-500' : 'bg-green-500'
+                      report.severity === 'high' || report.severity === 'critical' ? 'bg-red-500' :
+                      report.severity === 'medium' ? 'bg-yellow-500' : 'bg-green-500'
                     }`}></div>
                     <div className="flex-1">
-                      <p className="text-sm text-gray-900 mb-1">{alert.message}</p>
+                      <p className="text-sm text-gray-900 mb-1 capitalize truncate">
+                        {report.incidentType}: {report.title}
+                      </p>
                       <div className="flex items-center justify-between text-xs text-gray-500">
-                        <span>{alert.location}</span>
-                        <span className="flex items-center">
+                        <span className="truncate w-3/5">{report.location?.address}</span>
+                        <span className="flex items-center whitespace-nowrap">
                           <Clock className="w-3 h-3 mr-1" />
-                          {alert.time}
+                          {report.timeSinceReport || 'Just now'}
                         </span>
                       </div>
                     </div>
                   </div>
-                ))}
+                )) : (
+                  <p className="text-sm text-gray-500 italic">No recent alerts available.</p>
+                )}
               </div>
             </div>
 

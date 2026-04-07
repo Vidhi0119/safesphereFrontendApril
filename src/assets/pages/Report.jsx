@@ -1,6 +1,10 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { AlertTriangle, MapPin, Clock, Users, Camera, FileText, Send } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { API_ENDPOINTS } from '../../config/api';
+import { getToken } from '../../utils/auth';
+
+const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000';
 
 const Report = () => {
   const [formData, setFormData] = useState({
@@ -11,6 +15,28 @@ const Report = () => {
     anonymous: false
   });
   const [isLoading, setIsLoading] = useState(false);
+  const [recentReports, setRecentReports] = useState([]);
+
+  useEffect(() => {
+    fetchRecentReports();
+  }, []);
+
+  const fetchRecentReports = async () => {
+    try {
+      const token = getToken();
+      const res = await fetch(`${API_BASE}/api/reports/recent?limit=5`, {
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        }
+      });
+      const data = await res.json();
+      if (data.status === 'success') {
+        setRecentReports(data.data.reports || []);
+      }
+    } catch (e) {
+      console.error("Failed to fetch recent reports", e);
+    }
+  };
 
   const incidentTypes = [
     { id: 'theft', name: 'Theft', icon: '👜' },
@@ -37,24 +63,103 @@ const Report = () => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    
+    if (!formData.incidentType || !formData.location || !formData.description) {
+      toast.error('Please fill in all required fields');
+      return;
+    }
+    
     setIsLoading(true);
 
-    // Simulate API call
-    setTimeout(() => {
-      if (formData.incidentType && formData.location && formData.description) {
-        toast.success('Incident reported successfully! Community alert sent.');
-        setFormData({
-          incidentType: '',
-          location: '',
-          description: '',
-          severity: 'medium',
-          anonymous: false
-        });
-      } else {
-        toast.error('Please fill in all required fields');
+    try {
+      // 1. Process location into latitude/longitude floats
+      let lat = 0.0;
+      let lng = 0.0;
+      
+      const locParts = formData.location.split(',');
+      if (locParts.length === 2) {
+        lat = parseFloat(locParts[0].trim());
+        lng = parseFloat(locParts[1].trim());
       }
+      
+      // 2. Map severity to feedback_risk (0 to 1 scale)
+      let riskScore = 0.5; // medium default
+      if (formData.severity === 'low') riskScore = 0.2;
+      else if (formData.severity === 'high') riskScore = 0.9;
+      
+      // 3. Map incident type
+      const incidentMap = {
+        'theft': 'Theft',
+        'assault': 'Assault',
+        'harassment': 'Harassment',
+        'vandalism': 'Vandalism',
+        'suspicious': 'Suspicious Activity',
+        'other': 'Others'
+      };
+      const crimeType = incidentMap[formData.incidentType] || 'Others';
+
+      // 4. Send Feedback to ML API
+      const feedbackResponse = await fetch(API_ENDPOINTS.FEEDBACK, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          latitude: lat || 19.0760, // fallback to Mumbai lat
+          longitude: lng || 72.8777, // fallback to Mumbai lng
+          crime_type: crimeType,
+          feedback_risk: riskScore,
+          notes: formData.description
+        })
+      });
+
+      if (!feedbackResponse.ok) {
+        throw new Error('Failed to submit incident to AI safety model');
+      }
+
+      // 5. Fire off retrain request silently to update model
+      fetch(API_ENDPOINTS.RETRAIN, { method: 'POST' }).catch(err => console.error("Retrain error:", err));
+
+      // 6. Send to Node Backend to persist
+      const token = getToken();
+      const nodeResponse = await fetch(`${API_BASE}/api/reports`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({
+          title: formData.description.substring(0, 50) + (formData.description.length > 50 ? '...' : ''),
+          description: formData.description,
+          location: {
+            address: formData.location || 'Unknown Location',
+            coordinates: { latitude: lat || 19.0760, longitude: lng || 72.8777 }
+          },
+          incidentType: formData.incidentType,
+          severity: formData.severity,
+          isAnonymous: formData.anonymous
+        })
+      });
+
+      if (nodeResponse.ok) {
+         fetchRecentReports(); 
+      }
+
+      toast.success('Incident reported successfully! AI Safety Model updated.');
+      
+      setFormData({
+        incidentType: '',
+        location: '',
+        description: '',
+        severity: 'medium',
+        anonymous: false
+      });
+    } catch (error) {
+      console.error('Error reporting incident:', error);
+      toast.error('Error reporting incident. Please try again.');
+    } finally {
       setIsLoading(false);
-    }, 2000);
+    }
   };
 
   const getCurrentLocation = () => {
@@ -261,27 +366,17 @@ const Report = () => {
             <div className="card">
               <h3 className="text-lg font-semibold text-gray-900 mb-4">Recent Community Reports</h3>
               <div className="space-y-3">
-                <div className="p-3 bg-gray-50 rounded-lg">
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-sm font-medium text-gray-900">Suspicious Activity</span>
-                    <span className="text-xs text-gray-500">2 min ago</span>
+                {recentReports.length > 0 ? recentReports.map((report, idx) => (
+                  <div key={report._id || idx} className="p-3 bg-gray-50 rounded-lg">
+                    <div className="flex items-center justify-between mb-1">
+                      <span className="text-sm font-medium text-gray-900 capitalize">{report.incidentType}</span>
+                      <span className="text-xs text-gray-500">{report.timeSinceReport || 'Just now'}</span>
+                    </div>
+                    <p className="text-xs text-gray-600 truncate">{report.location?.address}</p>
                   </div>
-                  <p className="text-xs text-gray-600">Central Park area</p>
-                </div>
-                <div className="p-3 bg-gray-50 rounded-lg">
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-sm font-medium text-gray-900">Theft</span>
-                    <span className="text-xs text-gray-500">15 min ago</span>
-                  </div>
-                  <p className="text-xs text-gray-600">Downtown shopping district</p>
-                </div>
-                <div className="p-3 bg-gray-50 rounded-lg">
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-sm font-medium text-gray-900">Harassment</span>
-                    <span className="text-xs text-gray-500">1 hour ago</span>
-                  </div>
-                  <p className="text-xs text-gray-600">University campus</p>
-                </div>
+                )) : (
+                  <p className="text-sm text-gray-500 italic">No recent reports available.</p>
+                )}
               </div>
             </div>
 
